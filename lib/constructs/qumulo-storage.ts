@@ -221,6 +221,16 @@ export class QumuloStorage extends Construct {
       resources: [rolePrefix],
       conditions: { StringEquals: { 'iam:PassedToService': ['lambda.amazonaws.com', 'ec2.amazonaws.com'] } },
     });
+    // Qumulo's templates are nested stacks. A stack running under a service role creates each
+    // nested stack under that same role, which CloudFormation treats as this role passing itself, so
+    // without this every create fails at the first AWS::CloudFormation::Stack with "not authorized
+    // to perform: iam:PassRole on resource: ...QumuloCfnServiceRole". The name is spelled out rather
+    // than taken from `roleArn`, and `rolePrefix` above does not cover it (no hyphen after Qumulo).
+    allow({
+      actions: ['iam:PassRole'],
+      resources: [`arn:${partition}:iam::${account}:role/${acronym}-QumuloCfnServiceRole`],
+      conditions: { StringEquals: { 'iam:PassedToService': 'cloudformation.amazonaws.com' } },
+    });
     allow({
       actions: [
         'iam:CreateInstanceProfile', 'iam:DeleteInstanceProfile', 'iam:GetInstanceProfile',
