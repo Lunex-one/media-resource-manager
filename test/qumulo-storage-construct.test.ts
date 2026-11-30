@@ -47,4 +47,21 @@ describe('QumuloStorage service role', () => {
       },
     });
   });
+
+  it('lets the worker clear instance termination protection, on Qumulo instances only', () => {
+    const template = synth();
+    template.hasResourceProperties('AWS::IAM::Policy', {
+      Roles: [{ Ref: Match.stringLikeRegexp('WorkerServiceRole') }],
+      PolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({ Action: 'ec2:DescribeInstances', Effect: 'Allow', Resource: '*' }),
+          Match.objectLike({
+            Action: 'ec2:ModifyInstanceAttribute',
+            Effect: 'Allow',
+            Condition: { StringEquals: { 'ec2:ResourceTag/MrmStorageType': 'qumulo' } },
+          }),
+        ]),
+      },
+    });
+  });
 });

@@ -16,7 +16,7 @@
  * Actions:
  * - createStack:        kind 'storage' (persistent buckets) or 'compute' (cluster nodes)
  * - describeStacks:     status plus a map of the stack's outputs (for polling)
- * - disableProtection:  turn off termination protection and bucket protection before a delete
+ * - disableProtection:  turn off stack, instance and bucket protection before a delete
  * - deleteStack:        delete one stack
  */
 
@@ -28,6 +28,11 @@ const {
   UpdateStackCommand,
   UpdateTerminationProtectionCommand
 } = require('@aws-sdk/client-cloudformation');
+const {
+  EC2Client,
+  DescribeInstancesCommand,
+  ModifyInstanceAttributeCommand
+} = require('@aws-sdk/client-ec2');
 const { SSMClient, GetParameterCommand, GetParametersCommand } = require('@aws-sdk/client-ssm');
 const {
   SecretsManagerClient,
@@ -39,6 +44,7 @@ const qumulo = require('./params');
 const region = process.env.AWS_REGION;
 const cfn = new CloudFormationClient({ region });
 const ssm = new SSMClient({ region });
+const ec2 = new EC2Client({ region });
 const secrets = new SecretsManagerClient({ region });
 
 const CAPABILITIES = ['CAPABILITY_IAM', 'CAPABILITY_AUTO_EXPAND'];
@@ -228,8 +234,46 @@ async function describeStacks(event) {
 }
 
 /**
- * Qumulo turns termination protection on for the stacks it deploys, and protects the persistent
- * buckets with QPersistentBucketProtect. Both have to go before a delete can succeed.
+ * Qumulo's provisioner turns on EC2 API termination protection (disableApiTermination) for the
+ * cluster nodes, and CloudFormation cannot terminate a protected instance, so the compute stack
+ * delete fails at the node. Clear it on every instance that belongs to this storage's stacks.
+ * Instances are found by the aws:cloudformation:stack-name tag, which names the nested stack, so a
+ * prefix match on the compute stack name covers the provisioner and all nodes. Only instances that
+ * also carry MrmStorageType=qumulo are touched, and the worker's IAM policy enforces the same tag.
+ */
+async function disableInstanceTermination(computeStackName) {
+  const instanceIds = [];
+  let NextToken;
+  do {
+    const described = await ec2.send(new DescribeInstancesCommand({
+      Filters: [
+        { Name: 'tag:aws:cloudformation:stack-name', Values: [`${computeStackName}-*`] },
+        { Name: 'tag:MrmStorageType', Values: ['qumulo'] },
+        { Name: 'instance-state-name', Values: ['pending', 'running', 'stopping', 'stopped'] }
+      ],
+      NextToken
+    }));
+    for (const reservation of described.Reservations || []) {
+      for (const instance of reservation.Instances || []) instanceIds.push(instance.InstanceId);
+    }
+    NextToken = described.NextToken;
+  } while (NextToken);
+
+  for (const InstanceId of instanceIds) {
+    try {
+      await ec2.send(new ModifyInstanceAttributeCommand({ InstanceId, DisableApiTermination: { Value: false } }));
+    } catch (error) {
+      if (error.name !== 'InvalidInstanceID.NotFound') throw error;
+    }
+  }
+  console.log(`Cleared API termination protection on ${instanceIds.length} instance(s)`);
+  return instanceIds.length;
+}
+
+/**
+ * Qumulo turns termination protection on for the stacks it deploys, and on the cluster nodes, and
+ * protects the persistent buckets with QPersistentBucketProtect. All three have to go before a delete
+ * can succeed.
  * Returns { status } where UPDATE_IN_PROGRESS means the caller must wait for the storage stack
  * to reach UPDATE_COMPLETE, and NO_UPDATE means there is nothing to wait for.
  */
@@ -246,6 +290,8 @@ async function disableProtection(event) {
       if (!isMissingStack(error)) throw error;
     }
   }
+
+  await disableInstanceTermination(computeStackName);
 
   let stack;
   try {
