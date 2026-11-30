@@ -64,4 +64,31 @@ describe('QumuloStorage service role', () => {
       },
     });
   });
+
+  it('lets the worker delete the admin password secret, scoped to the per-storage secret name', () => {
+    const template = synth();
+    template.hasResourceProperties('AWS::IAM::Policy', {
+      Roles: [{ Ref: Match.stringLikeRegexp('WorkerServiceRole') }],
+      PolicyDocument: {
+        Statement: Match.arrayWith([
+          Match.objectLike({
+            Action: Match.arrayWith(['secretsmanager:DeleteSecret']),
+            Effect: 'Allow',
+            Resource: { 'Fn::Join': ['', Match.arrayWith([Match.stringLikeRegexp('QumuloAdminPassword')])] },
+          }),
+        ]),
+      },
+    });
+  });
+
+  it('deletes the admin password secret before removing the storage record', () => {
+    const resources = synth().toJSON().Resources as Record<string, any>;
+    const machine = Object.values(resources).find(
+      (r) => r.Type === 'AWS::StepFunctions::StateMachine' && JSON.stringify(r).includes('qumulo-deletion'),
+    );
+    expect(machine).toBeDefined();
+    const text = JSON.stringify(machine);
+    expect(text).toContain('DeleteAdminSecret');
+    expect(text).toContain('deleteSecret');
+  });
 });
