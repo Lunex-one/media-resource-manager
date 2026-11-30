@@ -18,6 +18,7 @@
  * - describeStacks:     status plus a map of the stack's outputs (for polling)
  * - disableProtection:  turn off stack, instance and bucket protection before a delete
  * - deleteStack:        delete one stack
+ * - deleteSecret:       delete the storage's admin password secret (after both stacks are gone)
  */
 
 const {
@@ -37,7 +38,8 @@ const { SSMClient, GetParameterCommand, GetParametersCommand } = require('@aws-s
 const {
   SecretsManagerClient,
   GetSecretValueCommand,
-  CreateSecretCommand
+  CreateSecretCommand,
+  DeleteSecretCommand
 } = require('@aws-sdk/client-secrets-manager');
 const qumulo = require('./params');
 
@@ -51,6 +53,7 @@ const CAPABILITIES = ['CAPABILITY_IAM', 'CAPABILITY_AUTO_EXPAND'];
 const UPDATABLE_STATUSES = ['CREATE_COMPLETE', 'UPDATE_COMPLETE', 'UPDATE_ROLLBACK_COMPLETE'];
 
 const productName = () => process.env.PRODUCT_NAME || 'MediaResourceManager';
+const adminSecretId = (storageId) => `/${productName()}/Storage/${storageId}/QumuloAdminPassword`;
 
 function required(name) {
   const value = process.env[name];
@@ -128,7 +131,7 @@ async function getCoreVersion() {
  * created once and read back here, so the value is never part of a Step Functions input or output.
  */
 async function ensureAdminPassword(storageId, references) {
-  const SecretId = `/${productName()}/Storage/${storageId}/QumuloAdminPassword`;
+  const SecretId = adminSecretId(storageId);
   try {
     const existing = await secrets.send(new GetSecretValueCommand({ SecretId }));
     return JSON.parse(existing.SecretString).password;
@@ -324,6 +327,25 @@ async function disableProtection(event) {
   return { status: 'UPDATE_IN_PROGRESS', region };
 }
 
+/**
+ * The admin password secret is created per storage, outside the stacks, so nothing else removes it.
+ * There is no recovery window because the cluster it belonged to is already gone. A missing secret
+ * is fine: that is the case for a create that failed before the password was stored.
+ */
+async function deleteSecret(event) {
+  if (!event.storageId) throw new Error('Missing required parameter: storageId');
+  try {
+    await secrets.send(new DeleteSecretCommand({
+      SecretId: adminSecretId(event.storageId),
+      ForceDeleteWithoutRecovery: true
+    }));
+    return { status: 'DELETED' };
+  } catch (error) {
+    if (error.name === 'ResourceNotFoundException') return { status: 'NOT_FOUND' };
+    throw error;
+  }
+}
+
 async function deleteStack(event) {
   try {
     await cfn.send(new DeleteStackCommand({ StackName: event.stackName, RoleARN: required('SERVICE_ROLE_ARN') }));
@@ -342,6 +364,7 @@ exports.handler = async (event) => {
     case 'createStack': return createStack(event);
     case 'describeStacks': return describeStacks(event);
     case 'disableProtection': return disableProtection(event);
+    case 'deleteSecret': return deleteSecret(event);
     case 'deleteStack': return deleteStack(event);
     default: throw new Error(`Unknown action: ${event.action}`);
   }

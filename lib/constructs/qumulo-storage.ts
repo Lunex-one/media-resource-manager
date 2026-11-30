@@ -313,7 +313,10 @@ export class QumuloStorage extends Construct {
     }));
     this.worker.addToRolePolicy(new iam.PolicyStatement({
       effect: iam.Effect.ALLOW,
-      actions: ['secretsmanager:GetSecretValue', 'secretsmanager:CreateSecret', 'secretsmanager:TagResource'],
+      actions: [
+        'secretsmanager:GetSecretValue', 'secretsmanager:CreateSecret', 'secretsmanager:TagResource',
+        'secretsmanager:DeleteSecret',
+      ],
       resources: [
         `arn:${partition}:secretsmanager:${region}:${account}:secret:/${pascalCaseName}/Storage/*/QumuloAdminPassword*`,
       ],
@@ -457,7 +460,7 @@ export class QumuloStorage extends Construct {
     });
 
     const deletionDefinition = {
-      Comment: 'Cloud Native Qumulo deletion: turn protections off, delete the cluster stack, then the storage stack',
+      Comment: 'Cloud Native Qumulo deletion: turn protections off, delete the cluster stack, then the storage stack, then the admin secret',
       StartAt: 'UpdateStatusToDeleting',
       States: {
         UpdateStatusToDeleting: updateItem(
@@ -510,7 +513,11 @@ export class QumuloStorage extends Construct {
           { action: 'describeStacks', 'stackName.$': '$.storageStackName' },
           '$.stackStatus', 'EvaluateStorageDeletion', readRetry, 'PrepareDeleteFailureFromError',
         ),
-        EvaluateStorageDeletion: evaluateDeletion('WaitForStorageDeletion', 'DeleteRecord', 'PrepareDeleteFailureFromStack'),
+        EvaluateStorageDeletion: evaluateDeletion('WaitForStorageDeletion', 'DeleteAdminSecret', 'PrepareDeleteFailureFromStack'),
+        DeleteAdminSecret: workerTask(
+          { action: 'deleteSecret', 'storageId.$': '$.storageId' },
+          '$.secretDelete', 'DeleteRecord', transientRetry, 'PrepareDeleteFailureFromError',
+        ),
         DeleteRecord: {
           Type: 'Task',
           Resource: 'arn:aws:states:::dynamodb:deleteItem',
