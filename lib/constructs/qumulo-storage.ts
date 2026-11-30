@@ -279,6 +279,19 @@ export class QumuloStorage extends Construct {
       resources: [this.serviceRole.roleArn],
       conditions: { StringEquals: { 'iam:PassedToService': 'cloudformation.amazonaws.com' } },
     }));
+    // Delete: the provisioner turns on EC2 API termination protection for the nodes; the worker has to
+    // clear it, on Qumulo instances only, before the compute stack can be deleted.
+    this.worker.addToRolePolicy(new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ['ec2:DescribeInstances'],
+      resources: ['*'],
+    }));
+    this.worker.addToRolePolicy(new iam.PolicyStatement({
+      effect: iam.Effect.ALLOW,
+      actions: ['ec2:ModifyInstanceAttribute'],
+      resources: [`arn:${partition}:ec2:${region}:${account}:instance/*`],
+      conditions: { StringEquals: { 'ec2:ResourceTag/MrmStorageType': 'qumulo' } },
+    }));
     // CloudFormation fetches the templates with the caller's identity.
     this.worker.addToRolePolicy(new iam.PolicyStatement({
       effect: iam.Effect.ALLOW,
